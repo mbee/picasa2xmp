@@ -79,14 +79,24 @@ func CompareDirectory(db *sql.DB, targetDir string, moveDir string, doDelete boo
 		info, err := d.Info()
 		if err != nil { return nil }
 
+		if verbose {
+			fmt.Printf("[CHECKING] %s\n", path)
+		}
+
 		var count int
 		db.QueryRow("SELECT COUNT(*) FROM media WHERE size = ?", info.Size()).Scan(&count)
-		if count == 0 { return nil }
+		if count == 0 {
+			if verbose {
+				fmt.Printf("[UNIQUE] %s (no files with same size)\n", path)
+			}
+			return nil
+		}
 
 		rows, err := db.Query("SELECT path, md5 FROM media WHERE size = ? AND name = ?", info.Size(), info.Name())
 		if err != nil { return err }
 		defer rows.Close()
 
+		matched := false
 		for rows.Next() {
 			var dbPath, dbMd5 sql.NullString
 			rows.Scan(&dbPath, &dbMd5)
@@ -103,6 +113,7 @@ func CompareDirectory(db *sql.DB, targetDir string, moveDir string, doDelete boo
 			}
 
 			if localMd5 == effectiveDbMd5 {
+				matched = true
 				status := "[MATCH]"
 				if dryRun { status = "[DRY-RUN MATCH]" }
 				fmt.Printf("%s %s identical to %s\n", status, path, dbPath.String)
@@ -115,6 +126,9 @@ func CompareDirectory(db *sql.DB, targetDir string, moveDir string, doDelete boo
 				}
 				break 
 			}
+		}
+		if verbose && !matched {
+			fmt.Printf("[UNIQUE] %s\n", path)
 		}
 		return nil
 	})
