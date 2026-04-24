@@ -181,23 +181,30 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 		rows, err := db.Query("SELECT path, md5 FROM media WHERE size = ? AND name = ?", info.Size(), name)
 		if err == nil {
 			defer rows.Close()
+			var localMd5 string
+
 			for rows.Next() {
 				var oldPath, dbMd5 sql.NullString
 				rows.Scan(&oldPath, &dbMd5)
 
-				localMd5 := GetMD5(path)
-				isMatch := false
+				// Skip if this database record was already claimed as a move source or still exists on disk
+				if movedSourcePaths[oldPath.String] {
+					continue
+				}
 				
+				// Lazy-calculate local MD5 only if we have potential candidates
+				if localMd5 == "" {
+					localMd5 = GetMD5(path)
+				}
+
+				isMatch := false
 				if dbMd5.Valid && dbMd5.String != "" {
 					isMatch = (dbMd5.String == localMd5)
 				} else {
-					// Fallback: If DB has no MD5, try to calculate it from the old path if it still exists
-					// But if it's already moved, we can't. 
-					// However, if size and name match AND old path is missing on disk, 
-					// we can assume it's a move to recover the hash.
+					// Fallback: If DB has no MD5, only match if old path is gone from disk
 					_, err := os.Stat(oldPath.String)
 					if os.IsNotExist(err) {
-						isMatch = true // Soft match: same name, same size, old path is gone
+						isMatch = true
 					}
 				}
 
@@ -219,7 +226,10 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 		// 3. New file
 		fmt.Printf("[NEW] %s\n", path)
 		if !dryRun {
-			md5Val := GetMD5(path)
+			md5Val := localMd5
+			if md5Val == "" {
+				md5Val = GetMD5(path)
+			}
 			_, err = db.Exec(`INSERT INTO media (path, name, extension, size, last_seen, md5, name_normalized, dir_normalized) 
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 				path, name, ext, info.Size(), sessionTime, md5Val, Normalize(name), Normalize(filepath.Dir(path)))
