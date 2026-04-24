@@ -186,12 +186,27 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 				rows.Scan(&oldPath, &dbMd5)
 
 				localMd5 := GetMD5(path)
-				if dbMd5.String == localMd5 {
+				isMatch := false
+				
+				if dbMd5.Valid && dbMd5.String != "" {
+					isMatch = (dbMd5.String == localMd5)
+				} else {
+					// Fallback: If DB has no MD5, try to calculate it from the old path if it still exists
+					// But if it's already moved, we can't. 
+					// However, if size and name match AND old path is missing on disk, 
+					// we can assume it's a move to recover the hash.
+					_, err := os.Stat(oldPath.String)
+					if os.IsNotExist(err) {
+						isMatch = true // Soft match: same name, same size, old path is gone
+					}
+				}
+
+				if isMatch {
 					fmt.Printf("[MOVE] %s -> %s\n", oldPath.String, path)
 					movedSourcePaths[oldPath.String] = true
 					if !dryRun {
-						_, err := db.Exec("UPDATE media SET path = ?, last_seen = ?, name_normalized = ?, dir_normalized = ? WHERE path = ?", 
-							path, sessionTime, Normalize(name), Normalize(filepath.Dir(path)), oldPath.String)
+						_, err := db.Exec("UPDATE media SET path = ?, last_seen = ?, md5 = ?, name_normalized = ?, dir_normalized = ? WHERE path = ?", 
+							path, sessionTime, localMd5, Normalize(name), Normalize(filepath.Dir(path)), oldPath.String)
 						if err != nil {
 							fmt.Printf("Error updating moved file: %v\n", err)
 						}
