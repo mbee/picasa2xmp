@@ -199,13 +199,15 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 
 				isMatch := false
 				if dbMd5.Valid && dbMd5.String != "" {
-					isMatch = (dbMd5.String == localMd5)
+					if dbMd5.String == localMd5 {
+						// Only treat as MOVE if the old file is actually gone
+						_, err := os.Stat(oldPath.String)
+						isMatch = os.IsNotExist(err)
+					}
 				} else {
 					// Fallback: If DB has no MD5, only match if old path is gone from disk
 					_, err := os.Stat(oldPath.String)
-					if os.IsNotExist(err) {
-						isMatch = true
-					}
+					isMatch = os.IsNotExist(err)
 				}
 
 				if isMatch {
