@@ -1,0 +1,242 @@
+package media
+
+import (
+	"crypto/md5"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func Search(db *sql.DB, name, ext string, minSize int64, orderBy string, desc bool, limit, offset int) ([]Media, error) {
+	query := "SELECT path, name, extension, size, created_at, make, model FROM media WHERE 1=1"
+	var qargs []interface{}
+
+	if name != "" {
+		normSearch := "%" + Normalize(name) + "%"
+		query += " AND (name_normalized LIKE ? OR dir_normalized LIKE ?)"
+		qargs = append(qargs, normSearch, normSearch)
+	}
+	if ext != "" {
+		e := strings.ToLower(ext)
+		if !strings.HasPrefix(e, ".") { e = "." + e }
+		query += " AND extension = ?"
+		qargs = append(qargs, e)
+	}
+	if minSize > 0 {
+		query += " AND size >= ?"
+		qargs = append(qargs, minSize)
+	}
+
+	query += fmt.Sprintf(" ORDER BY %s", orderBy)
+	if desc {
+		query += " DESC"
+	}
+	query += " LIMIT ? OFFSET ?"
+	qargs = append(qargs, limit, offset)
+
+	rows, err := db.Query(query, qargs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var results []Media
+	for rows.Next() {
+		var m Media
+		rows.Scan(&m.Path, &m.Name, &m.Extension, &m.Size, &m.CreatedAt, &m.Make, &m.Model)
+		results = append(results, m)
+	}
+	return results, nil
+}
+
+func CompareDirectory(db *sql.DB, targetDir string, moveDir string, doDelete bool, dryRun bool, recursive bool, verbose bool) error {
+	absTarget, err := filepath.Abs(targetDir)
+	if err != nil { return err }
+
+	if !dryRun {
+		db.Exec("PRAGMA synchronous = NORMAL;")
+		db.Exec("PRAGMA journal_mode = WAL;")
+	}
+
+	var stmt *sql.Stmt
+	if !dryRun {
+		stmt, _ = db.Prepare("UPDATE media SET md5 = ? WHERE path = ?")
+		defer stmt.Close()
+	}
+
+	return filepath.WalkDir(absTarget, func(path string, d fs.DirEntry, err error) error {
+		if err != nil { return nil }
+		if d.IsDir() {
+			if !recursive && path != absTarget { return filepath.SkipDir }
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil { return nil }
+
+		var count int
+		db.QueryRow("SELECT COUNT(*) FROM media WHERE size = ?", info.Size()).Scan(&count)
+		if count == 0 { return nil }
+
+		rows, err := db.Query("SELECT path, md5 FROM media WHERE size = ? AND name = ?", info.Size(), info.Name())
+		if err != nil { return err }
+		defer rows.Close()
+
+		for rows.Next() {
+			var dbPath, dbMd5 sql.NullString
+			rows.Scan(&dbPath, &dbMd5)
+
+			localMd5 := GetMD5(path)
+			var effectiveDbMd5 string
+			if !dbMd5.Valid || dbMd5.String == "" {
+				effectiveDbMd5 = GetMD5(dbPath.String)
+				if !dryRun && stmt != nil {
+					stmt.Exec(effectiveDbMd5, dbPath.String)
+				}
+			} else {
+				effectiveDbMd5 = dbMd5.String
+			}
+
+			if localMd5 == effectiveDbMd5 {
+				status := "[MATCH]"
+				if dryRun { status = "[DRY-RUN MATCH]" }
+				fmt.Printf("%s %s identical to %s\n", status, path, dbPath.String)
+				if !dryRun {
+					if doDelete {
+						os.Remove(path)
+					} else if moveDir != "" {
+						os.Rename(path, filepath.Join(moveDir, info.Name()))
+					}
+				}
+				break 
+			}
+		}
+		return nil
+	})
+}
+
+func GetConfig(db *sql.DB, key string) string {
+	var value string
+	db.QueryRow("SELECT value FROM config WHERE key = ?", key).Scan(&value)
+	return value
+}
+
+func SetConfig(db *sql.DB, key, value string) error {
+	_, err := db.Exec("INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?", key, value, value)
+	return err
+}
+
+func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose bool) error {
+	absTarget, err := filepath.Abs(targetDir)
+	if err != nil {
+		return err
+	}
+
+	if !dryRun {
+		db.Exec("PRAGMA synchronous = NORMAL;")
+		db.Exec("PRAGMA journal_mode = WAL;")
+		SetConfig(db, "root_dir", absTarget)
+	}
+
+	sessionTime := fmt.Sprintf("%d", time.Now().Unix())
+
+	err = filepath.WalkDir(absTarget, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+
+		ext := filepath.Ext(path)
+		name := d.Name()
+
+		// 1. Check if path already exists
+		var existingPath string
+		err = db.QueryRow("SELECT path FROM media WHERE path = ?", path).Scan(&existingPath)
+		if err == nil {
+			if verbose {
+				fmt.Printf("[OK] %s\n", path)
+			}
+			if !dryRun {
+				db.Exec("UPDATE media SET last_seen = ? WHERE path = ?", sessionTime, path)
+			}
+			return nil
+		}
+
+		// 2. Not in path. Smart update: check if file moved (same size + name, then verify hash)
+		// We use name and size as a first filter to be fast
+		rows, err := db.Query("SELECT path, md5 FROM media WHERE size = ? AND name = ?", info.Size(), name)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var oldPath, dbMd5 sql.NullString
+				rows.Scan(&oldPath, &dbMd5)
+
+				localMd5 := GetMD5(path)
+				if dbMd5.String == localMd5 {
+					fmt.Printf("[MOVE] %s -> %s\n", oldPath.String, path)
+					if !dryRun {
+						_, err := db.Exec("UPDATE media SET path = ?, last_seen = ?, name_normalized = ?, dir_normalized = ? WHERE path = ?", 
+							path, sessionTime, Normalize(name), Normalize(filepath.Dir(path)), oldPath.String)
+						if err != nil {
+							fmt.Printf("Error updating moved file: %v\n", err)
+						}
+					}
+					return nil
+				}
+			}
+		}
+
+		// 3. New file
+		fmt.Printf("[NEW] %s\n", path)
+		if !dryRun {
+			md5Val := GetMD5(path)
+			_, err = db.Exec(`INSERT INTO media (path, name, extension, size, last_seen, md5, name_normalized, dir_normalized) 
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				path, name, ext, info.Size(), sessionTime, md5Val, Normalize(name), Normalize(filepath.Dir(path)))
+			if err != nil {
+				fmt.Printf("Error inserting new file: %v\n", err)
+			}
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return err
+	}
+
+	if detectRemove {
+		// Find files that weren't seen in this scan but are under the target directory
+		rows, err := db.Query("SELECT path FROM media WHERE (last_seen != ? OR last_seen IS NULL) AND path LIKE ?", sessionTime, absTarget+"%")
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var p string
+				rows.Scan(&p)
+				fmt.Printf("[MISSING] %s\n", p)
+			}
+		}
+	}
+
+	return nil
+}
+
+func GetMD5(path string) string {
+	f, err := os.Open(path)
+	if err != nil { return "" }
+	defer f.Close()
+	h := md5.New()
+	if _, err := io.Copy(h, f); err != nil { return "" }
+	return hex.EncodeToString(h.Sum(nil))
+}

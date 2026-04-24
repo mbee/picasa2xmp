@@ -1,0 +1,22 @@
+# Binaries
+media-db
+
+# Databases
+*.db
+*.db-journal
+*.db-wal
+
+# Go
+vendor/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# OS
+.DS_Store
+.idea/
+.vscode/
