@@ -145,6 +145,7 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 
 	sessionTime := fmt.Sprintf("%d", time.Now().Unix())
 	seenPaths := make(map[string]bool)
+	movedSourcePaths := make(map[string]bool)
 
 	err = filepath.WalkDir(absTarget, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -187,6 +188,7 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 				localMd5 := GetMD5(path)
 				if dbMd5.String == localMd5 {
 					fmt.Printf("[MOVE] %s -> %s\n", oldPath.String, path)
+					movedSourcePaths[oldPath.String] = true
 					if !dryRun {
 						_, err := db.Exec("UPDATE media SET path = ?, last_seen = ?, name_normalized = ?, dir_normalized = ? WHERE path = ?", 
 							path, sessionTime, Normalize(name), Normalize(filepath.Dir(path)), oldPath.String)
@@ -226,7 +228,7 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 			for rows.Next() {
 				var p string
 				rows.Scan(&p)
-				if !seenPaths[p] {
+				if !seenPaths[p] && !movedSourcePaths[p] {
 					fmt.Printf("[MISSING] %s\n", p)
 				}
 			}
