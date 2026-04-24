@@ -290,6 +290,28 @@ func FindDuplicates(db *sql.DB) (map[string][]string, error) {
 	return duplicates, nil
 }
 
+func VerifyPath(db *sql.DB, path string, dryRun bool) (string, error) {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		if !dryRun {
+			_, err := db.Exec("DELETE FROM media WHERE path = ?", path)
+			return "", err
+		}
+		return "", nil // File gone, but dry-run
+	}
+	if err != nil {
+		return "", err
+	}
+
+	newMd5 := GetMD5(path)
+	if !dryRun {
+		// Update DB with fresh info
+		_, err = db.Exec("UPDATE media SET md5 = ?, size = ?, last_seen = ? WHERE path = ?", 
+			newMd5, info.Size(), fmt.Sprintf("%d", time.Now().Unix()), path)
+	}
+	return newMd5, err
+}
+
 func GetMD5(path string) string {
 	f, err := os.Open(path)
 	if err != nil { return "" }
