@@ -162,6 +162,7 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 		ext := filepath.Ext(path)
 		name := d.Name()
 		seenPaths[path] = true
+		var localMd5 string
 
 		// 1. Check if path already exists
 		var existingPath string
@@ -181,7 +182,6 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 		rows, err := db.Query("SELECT path, md5 FROM media WHERE size = ? AND name = ?", info.Size(), name)
 		if err == nil {
 			defer rows.Close()
-			var localMd5 string
 
 			for rows.Next() {
 				var oldPath, dbMd5 sql.NullString
