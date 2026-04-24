@@ -263,6 +263,31 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 	return nil
 }
 
+func FindDuplicates(db *sql.DB) (map[string][]string, error) {
+	// Find all MD5s that appear more than once
+	query := `SELECT md5, path FROM media 
+	          WHERE md5 IS NOT NULL AND md5 != "" 
+	          AND md5 IN (SELECT md5 FROM media GROUP BY md5 HAVING COUNT(*) > 1)
+	          ORDER BY md5`
+	
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	duplicates := make(map[string][]string)
+	for rows.Next() {
+		var md5Val, path string
+		if err := rows.Scan(&md5Val, &path); err != nil {
+			return nil, err
+		}
+		duplicates[md5Val] = append(duplicates[md5Val], path)
+	}
+
+	return duplicates, nil
+}
+
 func GetMD5(path string) string {
 	f, err := os.Open(path)
 	if err != nil { return "" }

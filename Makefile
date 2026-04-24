@@ -14,6 +14,9 @@ scan: build
 search: build
 	./$(BINARY_NAME) search
 
+duplicates: build
+	./$(BINARY_NAME) duplicates
+
 migrate:
 	go run ./cmd/migrate/main.go
 

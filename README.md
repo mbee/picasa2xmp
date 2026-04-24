@@ -38,6 +38,14 @@ Scan a directory to index new files and update moved ones.
 - `--detect-remove`: Identify and list files in the database that are no longer present on disk.
 - `-v, --verbose`: Show detailed output for each file being checked.
 
+### Duplicates
+
+List all identical files across your entire database (grouped by MD5 hash).
+
+```bash
+./media-db duplicates
+```
+
 ### Search
 
 Search for records in the database.
