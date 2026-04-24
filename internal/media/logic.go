@@ -144,6 +144,7 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 	}
 
 	sessionTime := fmt.Sprintf("%d", time.Now().Unix())
+	seenPaths := make(map[string]bool)
 
 	err = filepath.WalkDir(absTarget, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -159,6 +160,7 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 
 		ext := filepath.Ext(path)
 		name := d.Name()
+		seenPaths[path] = true
 
 		// 1. Check if path already exists
 		var existingPath string
@@ -218,13 +220,15 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 
 	if detectRemove {
 		// Find files that weren't seen in this scan but are under the target directory
-		rows, err := db.Query("SELECT path FROM media WHERE (last_seen != ? OR last_seen IS NULL) AND path LIKE ?", sessionTime, absTarget+"%")
+		rows, err := db.Query("SELECT path FROM media WHERE path LIKE ?", absTarget+"%")
 		if err == nil {
 			defer rows.Close()
 			for rows.Next() {
 				var p string
 				rows.Scan(&p)
-				fmt.Printf("[MISSING] %s\n", p)
+				if !seenPaths[p] {
+					fmt.Printf("[MISSING] %s\n", p)
+				}
 			}
 		}
 	}
