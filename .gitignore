@@ -1,5 +1,5 @@
 # Binaries
-media-db
+/media-db
 
 # Databases
 *.db

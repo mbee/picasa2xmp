@@ -1,13 +1,16 @@
 package media
 
 import (
+	"bytes"
 	"crypto/md5"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -324,6 +327,313 @@ func VerifyPath(db *sql.DB, path string, dryRun bool) (string, error) {
 			newMd5, info.Size(), fmt.Sprintf("%d", time.Now().Unix()), path)
 	}
 	return newMd5, err
+}
+
+func ImportPicasaData(db *sql.DB, dir string, info *PicasaInfo) error {
+	pathMap := LoadPathMap(db)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// 1. Upsert Contacts
+	contactStmt, err := tx.Prepare("INSERT INTO picasa_contacts (id, name, email) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email")
+	if err != nil { return err }
+	defer contactStmt.Close()
+
+	for id, c := range info.Contacts {
+		if _, err := contactStmt.Exec(id, c.Name, c.Email); err != nil {
+			return err
+		}
+	}
+
+	// 2. Process File Metadata
+	metaStmt, err := tx.Prepare(`INSERT INTO picasa_metadata (path, star, backuphash, filters, crop64) 
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET star=excluded.star, backuphash=excluded.backuphash, filters=excluded.filters, crop64=excluded.crop64`)
+	if err != nil { return err }
+	defer metaStmt.Close()
+
+	faceStmt, err := tx.Prepare("INSERT INTO picasa_faces (path, rect64, contact_id) VALUES (?, ?, ?)")
+	if err != nil { return err }
+	defer faceStmt.Close()
+
+	for filename, meta := range info.FileMetadata {
+		if filename == "Picasa" || filename == "Contacts" || filename == "Contacts2" {
+			continue
+		}
+
+		// Use Smart Resolver
+		winPath := filepath.Join(dir, filename)
+		fullPath := ResolvePicasaPathOptimized(pathMap, winPath)
+		
+		star := meta["star"] == "yes"
+		backuphash := meta["backuphash"]
+		filters := meta["filters"]
+		crop64 := meta["crop64"]
+
+		if _, err := metaStmt.Exec(fullPath, star, backuphash, filters, crop64); err != nil {
+			return err
+		}
+
+		// Process faces
+		if facesVal, ok := meta["faces"]; ok {
+			// Clear old faces for this path
+			tx.Exec("DELETE FROM picasa_faces WHERE path = ?", fullPath)
+			
+			// faces=rect64(rect1),contactid1;rect64(rect2),contactid2...
+			faceParts := strings.Split(facesVal, ";")
+			for _, fp := range faceParts {
+				parts := strings.Split(fp, ",")
+				if len(parts) == 2 {
+					rect := parts[0]
+					contactID := parts[1]
+					if _, err := faceStmt.Exec(fullPath, rect, contactID); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+
+	return tx.Commit()
+}
+
+func GetPicasaStats(db *sql.DB) (map[string]interface{}, error) {
+	stats := make(map[string]interface{})
+
+	var contactCount int
+	err := db.QueryRow("SELECT COUNT(*) FROM picasa_contacts").Scan(&contactCount)
+	if err != nil { return nil, err }
+	stats["contacts"] = contactCount
+
+	var faceCount int
+	err = db.QueryRow("SELECT COUNT(*) FROM picasa_faces").Scan(&faceCount)
+	if err != nil { return nil, err }
+	stats["faces"] = faceCount
+
+	var starredCount int
+	err = db.QueryRow("SELECT COUNT(*) FROM picasa_metadata WHERE star = 1").Scan(&starredCount)
+	if err != nil { return nil, err }
+	stats["starred"] = starredCount
+
+	var rawCount int
+	db.QueryRow("SELECT COUNT(*) FROM picasa_raw_metadata").Scan(&rawCount)
+	stats["raw_metadata"] = rawCount
+
+	rows, err := db.Query(`
+		SELECT c.name, COUNT(f.id) as count 
+		FROM picasa_contacts c 
+		JOIN picasa_faces f ON c.id = f.contact_id 
+		GROUP BY c.id 
+		ORDER BY count DESC 
+		LIMIT 10`)
+	if err == nil {
+		defer rows.Close()
+		var topPeople []string
+		for rows.Next() {
+			var name string
+			var count int
+			rows.Scan(&name, &count)
+			topPeople = append(topPeople, fmt.Sprintf("%s (%d)", name, count))
+		}
+		stats["top_people"] = topPeople
+	}
+
+	return stats, nil
+}
+
+func GetPicasaContacts(db *sql.DB) ([]PicasaContact, error) {
+	rows, err := db.Query("SELECT id, name, email FROM picasa_contacts ORDER BY name")
+	if err != nil { return nil, err }
+	defer rows.Close()
+
+	var results []PicasaContact
+	for rows.Next() {
+		var c PicasaContact
+		rows.Scan(&c.ID, &c.Name, &c.Email)
+		results = append(results, c)
+	}
+	return results, nil
+}
+
+// CompareGeo returns true if coordinates are within ~1 meter (approx 0.00001 degrees)
+func CompareGeo(lat1, lon1, lat2, lon2 float64) bool {
+	const threshold = 0.00001
+	return math.Abs(lat1-lat2) < threshold && math.Abs(lon1-lon2) < threshold
+}
+
+func SyncPicasaToFile(db *sql.DB, path string, outputDir string, dryRun bool) (string, error) {
+	// 1. Fetch metadata from DB
+	var star bool
+	var filters sql.NullString
+	db.QueryRow(`SELECT star, filters FROM picasa_metadata WHERE path = ?`, path).Scan(&star, &filters)
+	
+	// Fetch Advanced Metadata
+	var rawTags, rawCaption sql.NullString
+	db.QueryRow(`SELECT global_tags, picasa_caption FROM picasa_raw_metadata WHERE path = ?`, path).Scan(&rawTags, &rawCaption)
+
+	rows, err := db.Query(`
+		SELECT c.name, f.rect64 
+		FROM picasa_faces f 
+		JOIN picasa_contacts c ON f.contact_id = c.id 
+		WHERE f.path = ?`, path)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	type Face struct {
+		Name   string
+		Rect64 string
+	}
+	var faces []Face
+	for rows.Next() {
+		var f Face
+		rows.Scan(&f.Name, &f.Rect64)
+		faces = append(faces, f)
+	}
+
+	if !star && len(faces) == 0 && !rawTags.Valid && !rawCaption.Valid {
+		return "No Picasa metadata to sync for this file.", nil
+	}
+
+	// 2. Build ExifTool arguments
+	// The most reliable way to create or update an XMP sidecar:
+	// Use -tagsfromfile @ to pull existing tags from the source file.
+	args := []string{"-P", "-tagsfromfile", "@"}
+	
+	if star {
+		args = append(args, "-Rating=5")
+	}
+	if rawCaption.Valid && rawCaption.String != "" {
+		args = append(args, fmt.Sprintf("-XMP:Description=%s", rawCaption.String))
+	}
+	if rawTags.Valid && rawTags.String != "" {
+		tagParts := strings.Split(rawTags.String, ",")
+		for _, t := range tagParts {
+			args = append(args, fmt.Sprintf("-XMP:Subject+=%s", strings.TrimSpace(t)))
+		}
+	}
+
+	for _, f := range faces {
+		// ... existing coordinate logic ...
+		rect := f.Rect64
+		if strings.HasPrefix(rect, "rect64(") {
+			rect = rect[7 : len(rect)-1]
+		}
+		if len(rect) < 16 {
+			rect = strings.Repeat("0", 16-len(rect)) + rect
+		}
+
+		lHex, _ := hex.DecodeString(rect[0:4])
+		tHex, _ := hex.DecodeString(rect[4:8])
+		rHex, _ := hex.DecodeString(rect[8:12])
+		bHex, _ := hex.DecodeString(rect[12:16])
+
+		left := float64(int(lHex[0])<<8|int(lHex[1])) / 65535.0
+		top := float64(int(tHex[0])<<8|int(tHex[1])) / 65535.0
+		right := float64(int(rHex[0])<<8|int(rHex[1])) / 65535.0
+		bottom := float64(int(bHex[0])<<8|int(bHex[1])) / 65535.0
+		
+		width := right - left
+		height := bottom - top
+		centerX := left + width/2.0
+		centerY := top + height/2.0
+
+		// Add name to PersonInImage
+		args = append(args, fmt.Sprintf("-XMP:PersonInImage+=%s", f.Name))
+
+		// Use MWG Region tags
+		args = append(args, fmt.Sprintf("-XMP-mwg-rs:RegionName+=%s", f.Name))
+		args = append(args, "-XMP-mwg-rs:RegionType+=Face")
+		args = append(args, fmt.Sprintf("-XMP-mwg-rs:RegionArea+={X=%f,Y=%f,W=%f,H=%f,Unit=normalized}", 
+			centerX, centerY, width, height))
+	}
+
+	xmpPath := path + ".xmp"
+	if outputDir != "" {
+		if !dryRun { os.MkdirAll(outputDir, 0755) }
+		destXmp := filepath.Join(outputDir, filepath.Base(path)+".xmp")
+		// If sidecar already exists in outputDir, we want to enrich it, not overwrite.
+		// However, for testing purposes, we create it from source tags.
+		args = append(args, "-o", destXmp)
+	} else {
+		// In-place on the .xmp sidecar
+		// If sidecar exists, update it. If not, create it.
+		if _, err := os.Stat(xmpPath); err == nil {
+			// Exists: use -srcfile to target it
+			args = append([]string{"-P", "-tagsfromfile", "@", "-srcfile", xmpPath, "-overwrite_original"}, args[3:]...)
+		} else {
+			// Doesn't exist: use -o to create it
+			args = append(args, "-o", xmpPath)
+		}
+	}
+	
+	args = append(args, path)
+
+	fullCmd := "exiftool " + strings.Join(args, " ")
+	if dryRun {
+		return fullCmd, nil
+	}
+
+	// 3. Execute
+	cmd := exec.Command("exiftool", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("exiftool error: %v (stderr: %s)", err, stderr.String())
+	}
+
+	return "Successfully synced metadata.", nil
+}
+
+func SyncPicasaGeoToFile(db *sql.DB, path string, dryRun bool) (string, error) {
+	var lat, lon float64
+	var invalidated bool
+	err := db.QueryRow("SELECT lat, long, geo_invalidated FROM picasa_raw_metadata WHERE path = ?", path).Scan(&lat, &lon, &invalidated)
+	if err != nil {
+		return "", err
+	}
+
+	if invalidated {
+		return "Skipping: record is marked as invalidated.", nil
+	}
+
+	if lat == 0 && lon == 0 {
+		return "Skipping: no GPS data in Picasa for this file.", nil
+	}
+
+	// Check existing file GPS (idempotency check)
+	out, err := exec.Command("exiftool", "-gpslatitude", "-gpslongitude", "-n", "-s", "-s", "-srcfile", "%d%f.xmp", "-srcfile", "@", path).Output()
+	if err == nil {
+		var fLat, fLong float64
+		lines := strings.Split(string(out), "\n")
+		for _, l := range lines {
+			if strings.HasPrefix(l, "GPSLatitude: ") { fmt.Sscanf(l, "GPSLatitude: %f", &fLat) }
+			if strings.HasPrefix(l, "GPSLongitude: ") { fmt.Sscanf(l, "GPSLongitude: %f", &fLong) }
+		}
+		if CompareGeo(lat, lon, fLat, fLong) {
+			return "Already in sync (within 1m threshold).", nil
+		}
+	}
+
+	args := []string{"-P", "-overwrite_original",
+		fmt.Sprintf("-GPSLatitude=%f", lat),
+		fmt.Sprintf("-GPSLongitude=%f", lon),
+		"-srcfile", "%d%f.xmp", path}
+
+	fullCmd := "exiftool " + strings.Join(args, " ")
+	if dryRun {
+		return "[DRY-RUN] " + fullCmd, nil
+	}
+
+	cmd := exec.Command("exiftool", args...)
+	if err := cmd.Run(); err != nil {
+		return "", err
+	}
+
+	return "Successfully synced GPS to XMP sidecar.", nil
 }
 
 func GetMD5(path string) string {
