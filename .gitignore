@@ -5,6 +5,15 @@
 *.db
 *.db-journal
 *.db-wal
+*.db-shm
+
+# Local data, logs, and scratch files
+test_processed/
+duplicates_found/
+subdir/
+compare.geo-*.txt
+picasa-sync.txt
+inspect_pmp.go
 
 # Go
 vendor/
@@ -15,8 +24,10 @@ vendor/
 *.dylib
 *.test
 *.out
+coverage.out
 
-# OS
+# OS & Editors
 .DS_Store
+Thumbs.db
 .idea/
 .vscode/

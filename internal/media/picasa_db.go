@@ -10,12 +10,12 @@ import (
 	"strings"
 )
 
-// ... existing code ...
-
 func LoadPathMap(db *sql.DB) map[string]string {
 	m := make(map[string]string)
 	rows, err := db.Query("SELECT path, name FROM media")
-	if err != nil { return m }
+	if err != nil {
+		return m
+	}
 	defer rows.Close()
 	for rows.Next() {
 		var p, n string
@@ -41,20 +41,24 @@ func ResolvePicasaPathOptimized(pathMap map[string]string, winPath string) strin
 
 // PMPField represents a single columnar data file
 type PMPField struct {
-	Name      string
-	Type      uint16
-	Count     uint32
-	Data      interface{}
+	Name  string
+	Type  uint16
+	Count uint32
+	Data  interface{}
 }
 
 // DecodePMP reads a Picasa .pmp file
 func DecodePMP(path string) (*PMPField, error) {
 	f, err := os.Open(path)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer f.Close()
 
 	header := make([]byte, 20)
-	if _, err := f.Read(header); err != nil { return nil, err }
+	if _, err := f.Read(header); err != nil {
+		return nil, err
+	}
 
 	magic := binary.LittleEndian.Uint32(header[0:4])
 	if magic != 0x3FCCCCCD {
@@ -75,10 +79,12 @@ func DecodePMP(path string) (*PMPField, error) {
 		data := make([]string, entryCount)
 		for i := uint32(0); i < entryCount; i++ {
 			var s []byte
+			b := make([]byte, 1)
 			for {
-				b := make([]byte, 1)
-				f.Read(b)
-				if b[0] == 0 { break }
+				n, err := f.Read(b)
+				if err != nil || n == 0 || b[0] == 0 {
+					break
+				}
 				s = append(s, b[0])
 			}
 			data[i] = string(s)
@@ -117,14 +123,20 @@ type ThumbIndexEntry struct {
 // DecodeThumbIndex parses the thumbindex.db to get file paths
 func DecodeThumbIndex(path string) ([]string, error) {
 	f, err := os.Open(path)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer f.Close()
 
 	data, err := io.ReadAll(f)
-	if err != nil { return nil, err }
-	
-	if len(data) < 8 { return nil, fmt.Errorf("file too small") }
-	
+	if err != nil {
+		return nil, err
+	}
+
+	if len(data) < 8 {
+		return nil, fmt.Errorf("file too small")
+	}
+
 	magic := binary.LittleEndian.Uint32(data[0:4])
 	if magic != 0x40466666 {
 		return nil, fmt.Errorf("invalid thumbindex magic: 0x%X", magic)
@@ -137,8 +149,10 @@ func DecodeThumbIndex(path string) ([]string, error) {
 
 	offset := 8
 	for i := uint32(0); i < entryCount; i++ {
-		if offset >= len(data) { break }
-		
+		if offset >= len(data) {
+			break
+		}
+
 		// 1. Read Name
 		start := offset
 		for offset < len(data) && data[offset] != 0 {

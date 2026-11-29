@@ -108,7 +108,7 @@ func init() {
 				JOIN picasa_contacts c ON f.contact_id = c.id 
 				WHERE c.name LIKE ? 
 				ORDER BY c.name, f.path`
-			
+
 			rows, err := db.Query(query, "%"+filter+"%")
 			if err != nil {
 				log.Fatal(err)
@@ -182,7 +182,7 @@ func init() {
 			for rows.Next() {
 				var path string
 				rows.Scan(&path)
-				
+
 				if syncDryRun {
 					fmt.Printf("[DRY-RUN] Syncing %s\n", path)
 				} else {
@@ -254,7 +254,7 @@ func init() {
 		Args:  cobra.ExactArgs(1),
 		Run: func(cmd *cobra.Command, args []string) {
 			db3Dir := args[0]
-			
+
 			// 1. Get Paths from thumbindex.db
 			thumbPath := filepath.Join(db3Dir, "thumbindex.db")
 			paths, err := media.DecodeThumbIndex(thumbPath)
@@ -278,14 +278,18 @@ func init() {
 			pathMap := media.LoadPathMap(db)
 
 			tx, err := db.Begin()
-			if err != nil { log.Fatal(err) }
+			if err != nil {
+				log.Fatal(err)
+			}
 			defer tx.Rollback()
 
 			stmt, err := tx.Prepare(`INSERT INTO picasa_raw_metadata (path, face_quality_avg, global_tags, picasa_caption, lat, long) 
 				VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET 
 				face_quality_avg=excluded.face_quality_avg, global_tags=excluded.global_tags, picasa_caption=excluded.picasa_caption,
 				lat=excluded.lat, long=excluded.long`)
-			if err != nil { log.Fatal(err) }
+			if err != nil {
+				log.Fatal(err)
+			}
 			defer stmt.Close()
 
 			count := 0
@@ -300,12 +304,18 @@ func init() {
 				longList := albumLong.Data.([]float64)
 
 				for i, p := range pathList {
-					if i >= len(latList) || i >= len(longList) { break }
-					if latList[i] == 0 && longList[i] == 0 { continue }
+					if i >= len(latList) || i >= len(longList) {
+						break
+					}
+					if latList[i] == 0 && longList[i] == 0 {
+						continue
+					}
 
 					resolvedPath := media.ResolvePicasaPathOptimized(pathMap, p)
 					_, err := stmt.Exec(resolvedPath, 0, "", "", latList[i], longList[i])
-					if err == nil { count++ }
+					if err == nil {
+						count++
+					}
 				}
 				fmt.Printf("Successfully imported geo data for %d folders.\n", count)
 			}
@@ -349,18 +359,23 @@ func init() {
 
 						_, err := stmt.Exec(targetPath, faceQual, tags, caption, lat, long)
 
-						if err == nil { fileCount++ }
+						if err == nil {
+							fileCount++
+						}
 					}
 
 				}
 				fmt.Printf("Successfully imported advanced metadata for %d files.\n", fileCount)
 			}
 
-			if err := tx.Commit(); err != nil { log.Fatal(err) }
+			if err := tx.Commit(); err != nil {
+				log.Fatal(err)
+			}
 		},
 	}
 
 	var useGeoServer bool
+	var geoServerPort int
 
 	picasaGeoCheckCmd := &cobra.Command{
 		Use:   "picasa-geo-check [directory]",
@@ -373,7 +388,9 @@ func init() {
 
 			// 1. Get all local files in this directory from our media table
 			localRows, err := db.Query("SELECT path FROM media WHERE path LIKE ?", absTarget+"%")
-			if err != nil { log.Fatal(err) }
+			if err != nil {
+				log.Fatal(err)
+			}
 			defer localRows.Close()
 
 			localFiles := make(map[string]bool)
@@ -385,11 +402,13 @@ func init() {
 
 			// 2. Query Picasa metadata
 			rows, err := db.Query("SELECT path, lat, long FROM picasa_raw_metadata WHERE lat != 0 OR long != 0")
-			if err != nil { log.Fatal(err) }
+			if err != nil {
+				log.Fatal(err)
+			}
 			defer rows.Close()
 
-			type geoEntry struct { 
-				path string
+			type geoEntry struct {
+				path       string
 				pLat, pLon float64
 				fLat, fLon float64
 			}
@@ -419,7 +438,7 @@ func init() {
 						url := fmt.Sprintf("https://www.google.com/maps/search/?api=1&query=%f,%f", entry.pLat, entry.pLon)
 						// If file data exists, use Directions to show both points as pins
 						if entry.fLat != 0 || entry.fLon != 0 {
-							url = fmt.Sprintf("https://www.google.com/maps/dir/?api=1&origin=%f,%f&destination=%f,%f&travelmode=walking", 
+							url = fmt.Sprintf("https://www.google.com/maps/dir/?api=1&origin=%f,%f&destination=%f,%f&travelmode=walking",
 								entry.pLat, entry.pLon, entry.fLat, entry.fLon)
 						}
 						http.Redirect(w, r, url, http.StatusFound)
@@ -446,15 +465,18 @@ func init() {
 						http.NotFound(w, r)
 					}
 				})
+				addr := fmt.Sprintf("127.0.0.1:%d", geoServerPort)
 				go func() {
-					http.ListenAndServe(":8080", nil)
+					if err := http.ListenAndServe(addr, nil); err != nil {
+						log.Printf("Geo server error: %v", err)
+					}
 				}()
 			}
 
 			colWidth := 10
 			actionWidth := 10
-			if useGeoServer { 
-				colWidth = 30 
+			if useGeoServer {
+				colWidth = 30
 				actionWidth = 20
 
 				fmt.Printf("%-60s | %-*s | %-*s | %-*s | %s\n", "File Path", colWidth, "google map", actionWidth, "Apply", actionWidth, "Invalidate", "Match")
@@ -473,56 +495,60 @@ func init() {
 				var pLat, pLong float64
 				rows.Scan(&pPath, &pLat, &pLong)
 
-				if strings.HasSuffix(pPath, "/") { continue }
+				if strings.HasSuffix(pPath, "/") {
+					continue
+				}
 
 				// Reconciliation
 				var matchedLocalPath string
 				cleanPPath := filepath.Clean(pPath)
 
 				if localFiles[cleanPPath] {
-				        matchedLocalPath = cleanPPath
+					matchedLocalPath = cleanPPath
 				} else {
-				        if !strings.Contains(strings.ToLower(pPath), strings.ToLower(targetBase)) {
-				                continue
-				        }
-				        fname := filepath.Base(pPath)
+					if !strings.Contains(strings.ToLower(pPath), strings.ToLower(targetBase)) {
+						continue
+					}
+					fname := filepath.Base(pPath)
 
-				        var bestMatch string
-				        bestScore := 0
-				        pParts := strings.Split(cleanPPath, "/")
+					var bestMatch string
+					bestScore := 0
+					pParts := strings.Split(cleanPPath, "/")
 
-				        for lp := range localFiles {
-				                if strings.EqualFold(filepath.Base(lp), fname) {
-				                        lParts := strings.Split(lp, "/")
-				                        score := 0
-				                        for i := 1; i <= len(pParts) && i <= len(lParts); i++ {
-				                                if strings.EqualFold(pParts[len(pParts)-i], lParts[len(lParts)-i]) {
-				                                        score++
-				                                } else {
-				                                        break
-				                                }
-				                        }
+					for lp := range localFiles {
+						if strings.EqualFold(filepath.Base(lp), fname) {
+							lParts := strings.Split(lp, "/")
+							score := 0
+							for i := 1; i <= len(pParts) && i <= len(lParts); i++ {
+								if strings.EqualFold(pParts[len(pParts)-i], lParts[len(lParts)-i]) {
+									score++
+								} else {
+									break
+								}
+							}
 
-				                        if score > bestScore {
-				                                bestScore = score
-				                                bestMatch = lp
-				                        }
-				                }
-				        }
+							if score > bestScore {
+								bestScore = score
+								bestMatch = lp
+							}
+						}
+					}
 
-				        // Threshold for matching:
-				        // 1. If score >= 3 (filename + parent + grandparent), we are fairly confident.
-				        // 2. If score == 2 (filename + parent), only match if the parent is NOT a generic folder name.
-				        if bestScore >= 3 {
-				                matchedLocalPath = bestMatch
-				        } else if bestScore == 2 {
-				                parent := pParts[len(pParts)-2]
-				                if !isGenericFolderName(parent) {
-				                        matchedLocalPath = bestMatch
-				                }
-				        }
+					// Threshold for matching:
+					// 1. If score >= 3 (filename + parent + grandparent), we are fairly confident.
+					// 2. If score == 2 (filename + parent), only match if the parent is NOT a generic folder name.
+					if bestScore >= 3 {
+						matchedLocalPath = bestMatch
+					} else if bestScore == 2 {
+						parent := pParts[len(pParts)-2]
+						if !isGenericFolderName(parent) {
+							matchedLocalPath = bestMatch
+						}
+					}
 				}
-				if matchedLocalPath == "" { continue }
+				if matchedLocalPath == "" {
+					continue
+				}
 
 				total++
 
@@ -532,8 +558,12 @@ func init() {
 				if err == nil {
 					lines := strings.Split(string(out), "\n")
 					for _, l := range lines {
-						if strings.HasPrefix(l, "GPSLatitude: ") { fmt.Sscanf(l, "GPSLatitude: %f", &fLat) }
-						if strings.HasPrefix(l, "GPSLongitude: ") { fmt.Sscanf(l, "GPSLongitude: %f", &fLong) }
+						if strings.HasPrefix(l, "GPSLatitude: ") {
+							fmt.Sscanf(l, "GPSLatitude: %f", &fLat)
+						}
+						if strings.HasPrefix(l, "GPSLongitude: ") {
+							fmt.Sscanf(l, "GPSLongitude: %f", &fLong)
+						}
 					}
 				}
 
@@ -544,9 +574,9 @@ func init() {
 
 				if useGeoServer {
 					geoStore[geoCounter] = geoEntry{path: matchedLocalPath, pLat: pLat, pLon: pLong, fLat: fLat, fLon: fLong}
-					pDisplay = fmt.Sprintf("http://localhost:8080/map/%d", geoCounter)
-					applyUrl = fmt.Sprintf("http://localhost:8080/apply/%d", geoCounter)
-					invalidUrl = fmt.Sprintf("http://localhost:8080/invalidate/%d", geoCounter)
+					pDisplay = fmt.Sprintf("http://127.0.0.1:%d/map/%d", geoServerPort, geoCounter)
+					applyUrl = fmt.Sprintf("http://127.0.0.1:%d/apply/%d", geoServerPort, geoCounter)
+					invalidUrl = fmt.Sprintf("http://127.0.0.1:%d/invalidate/%d", geoServerPort, geoCounter)
 					geoCounter++
 				}
 
@@ -577,7 +607,7 @@ func init() {
 			}
 
 			if useGeoServer {
-				fmt.Println("\nGeo Server is running on http://localhost:8080. Press Ctrl+C to exit.")
+				fmt.Printf("\nGeo Server is running on http://127.0.0.1:%d. Press Ctrl+C to exit.\n", geoServerPort)
 				sigChan := make(chan os.Signal, 1)
 				signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
 				<-sigChan
@@ -587,6 +617,7 @@ func init() {
 	}
 
 	picasaGeoCheckCmd.Flags().BoolVarP(&useGeoServer, "server", "S", false, "Start a local HTTP server to preview locations in Google Maps")
+	picasaGeoCheckCmd.Flags().IntVar(&geoServerPort, "port", 8080, "Local port for the geo preview HTTP server")
 
 	picasaGeoSyncCmd := &cobra.Command{
 		Use:   "picasa-geo-sync [directory]",
@@ -598,14 +629,16 @@ func init() {
 
 			// Get all records in this subtree that are NOT invalidated
 			rows, err := db.Query("SELECT path FROM picasa_raw_metadata WHERE path LIKE ? AND geo_invalidated = 0", absTarget+"%")
-			if err != nil { log.Fatal(err) }
+			if err != nil {
+				log.Fatal(err)
+			}
 			defer rows.Close()
 
 			count := 0
 			for rows.Next() {
 				var path string
 				rows.Scan(&path)
-				
+
 				res, err := media.SyncPicasaGeoToFile(db, path, syncDryRun)
 				if err != nil {
 					fmt.Printf("Error syncing %s: %v\n", path, err)

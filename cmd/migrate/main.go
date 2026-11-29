@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"log"
 	"path/filepath"
 	"personal-media-database/internal/database"
@@ -8,30 +9,56 @@ import (
 )
 
 func main() {
-	db, err := database.Connect("media.db")
-	if err != nil { log.Fatal(err) }
+	dbPath := flag.String("db", "media.db", "Path to SQLite database file")
+	flag.Parse()
+
+	db, err := database.Connect(*dbPath)
+	if err != nil {
+		log.Fatal(err)
+	}
 	defer db.Close()
 
+	if err := database.InitSchema(db); err != nil {
+		log.Fatal(err)
+	}
+
 	rows, err := db.Query("SELECT path, name FROM media")
-	if err != nil { log.Fatal(err) }
+	if err != nil {
+		log.Fatal(err)
+	}
 	defer rows.Close()
 
-	tx, _ := db.Begin()
-	stmt, _ := tx.Prepare("UPDATE media SET name_normalized = ?, dir_normalized = ? WHERE path = ?")
-	
+	tx, err := db.Begin()
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare("UPDATE media SET name_normalized = ?, dir_normalized = ? WHERE path = ?")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stmt.Close()
+
 	count := 0
 	for rows.Next() {
 		var path, name string
-		rows.Scan(&path, &name)
-		
+		if err := rows.Scan(&path, &name); err != nil {
+			log.Fatal(err)
+		}
+
 		dir := filepath.Dir(path)
-		stmt.Exec(media.Normalize(name), media.Normalize(dir), path)
-		
+		if _, err := stmt.Exec(media.Normalize(name), media.Normalize(dir), path); err != nil {
+			log.Fatal(err)
+		}
+
 		count++
-		if count % 10000 == 0 {
+		if count%10000 == 0 {
 			log.Printf("Normalized %d files...", count)
 		}
 	}
-	tx.Commit()
+	if err := tx.Commit(); err != nil {
+		log.Fatal(err)
+	}
 	log.Printf("Done. Normalized %d files.", count)
 }

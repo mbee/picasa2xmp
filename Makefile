@@ -1,9 +1,18 @@
-.PHONY: build run scan search migrate clean
+.PHONY: build test vet fmt run scan search duplicates migrate clean
 
 BINARY_NAME=media-db
 
 build:
 	go build -o $(BINARY_NAME) ./cmd/media-db
+
+test:
+	go test -v ./...
+
+vet:
+	go vet ./...
+
+fmt:
+	gofmt -w ./cmd ./internal
 
 run: build
 	./$(BINARY_NAME)
@@ -22,4 +31,4 @@ migrate:
 
 clean:
 	rm -f $(BINARY_NAME)
-	rm -f *.db-journal *.db-wal
+	rm -f *.db-journal *.db-wal *.db-shm

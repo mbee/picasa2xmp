@@ -27,7 +27,9 @@ func Search(db *sql.DB, name, ext string, minSize int64, orderBy string, desc bo
 	}
 	if ext != "" {
 		e := strings.ToLower(ext)
-		if !strings.HasPrefix(e, ".") { e = "." + e }
+		if !strings.HasPrefix(e, ".") {
+			e = "." + e
+		}
 		query += " AND extension = ?"
 		qargs = append(qargs, e)
 	}
@@ -36,7 +38,21 @@ func Search(db *sql.DB, name, ext string, minSize int64, orderBy string, desc bo
 		qargs = append(qargs, minSize)
 	}
 
-	query += fmt.Sprintf(" ORDER BY %s", orderBy)
+	allowedSort := map[string]string{
+		"path":        "path",
+		"name":        "name",
+		"extension":   "extension",
+		"size":        "size",
+		"created_at":  "created_at",
+		"modified_at": "modified_at",
+		"last_seen":   "last_seen",
+	}
+	sortCol, ok := allowedSort[strings.ToLower(orderBy)]
+	if !ok {
+		sortCol = "created_at"
+	}
+
+	query += fmt.Sprintf(" ORDER BY %s", sortCol)
 	if desc {
 		query += " DESC"
 	}
@@ -60,7 +76,9 @@ func Search(db *sql.DB, name, ext string, minSize int64, orderBy string, desc bo
 
 func CompareDirectory(db *sql.DB, targetDir string, moveDir string, doDelete bool, dryRun bool, recursive bool, verbose bool) error {
 	absTarget, err := filepath.Abs(targetDir)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 
 	if !dryRun {
 		db.Exec("PRAGMA synchronous = NORMAL;")
@@ -74,13 +92,19 @@ func CompareDirectory(db *sql.DB, targetDir string, moveDir string, doDelete boo
 	}
 
 	return filepath.WalkDir(absTarget, func(path string, d fs.DirEntry, err error) error {
-		if err != nil { return nil }
+		if err != nil {
+			return nil
+		}
 		if d.IsDir() {
-			if !recursive && path != absTarget { return filepath.SkipDir }
+			if !recursive && path != absTarget {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil { return nil }
+		if err != nil {
+			return nil
+		}
 
 		if verbose {
 			fmt.Printf("[CHECKING] %s\n", path)
@@ -96,7 +120,9 @@ func CompareDirectory(db *sql.DB, targetDir string, moveDir string, doDelete boo
 		}
 
 		rows, err := db.Query("SELECT path, md5 FROM media WHERE size = ? AND name = ?", info.Size(), info.Name())
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		defer rows.Close()
 
 		matched := false
@@ -118,7 +144,9 @@ func CompareDirectory(db *sql.DB, targetDir string, moveDir string, doDelete boo
 			if localMd5 == effectiveDbMd5 {
 				matched = true
 				status := "[MATCH]"
-				if dryRun { status = "[DRY-RUN MATCH]" }
+				if dryRun {
+					status = "[DRY-RUN MATCH]"
+				}
 				fmt.Printf("%s %s identical to %s\n", status, path, dbPath.String)
 				if !dryRun {
 					if doDelete {
@@ -127,7 +155,7 @@ func CompareDirectory(db *sql.DB, targetDir string, moveDir string, doDelete boo
 						os.Rename(path, filepath.Join(moveDir, info.Name()))
 					}
 				}
-				break 
+				break
 			}
 		}
 		if verbose && !matched {
@@ -208,7 +236,7 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 				if movedSourcePaths[oldPath.String] {
 					continue
 				}
-				
+
 				// Lazy-calculate local MD5 only if we have potential candidates
 				if localMd5 == "" {
 					localMd5 = GetMD5(path)
@@ -231,7 +259,7 @@ func Scan(db *sql.DB, targetDir string, detectRemove bool, dryRun bool, verbose 
 					fmt.Printf("[MOVE] %s -> %s\n", oldPath.String, path)
 					movedSourcePaths[oldPath.String] = true
 					if !dryRun {
-						_, err := db.Exec("UPDATE media SET path = ?, last_seen = ?, md5 = ?, name_normalized = ?, dir_normalized = ? WHERE path = ?", 
+						_, err := db.Exec("UPDATE media SET path = ?, last_seen = ?, md5 = ?, name_normalized = ?, dir_normalized = ? WHERE path = ?",
 							path, sessionTime, localMd5, Normalize(name), Normalize(filepath.Dir(path)), oldPath.String)
 						if err != nil {
 							fmt.Printf("Error updating moved file: %v\n", err)
@@ -288,7 +316,7 @@ func FindDuplicates(db *sql.DB) (map[string][]string, error) {
 	          WHERE md5 IS NOT NULL AND md5 != "" 
 	          AND md5 IN (SELECT md5 FROM media GROUP BY md5 HAVING COUNT(*) > 1)
 	          ORDER BY md5`
-	
+
 	rows, err := db.Query(query)
 	if err != nil {
 		return nil, err
@@ -323,7 +351,7 @@ func VerifyPath(db *sql.DB, path string, dryRun bool) (string, error) {
 	newMd5 := GetMD5(path)
 	if !dryRun {
 		// Update DB with fresh info
-		_, err = db.Exec("UPDATE media SET md5 = ?, size = ?, last_seen = ? WHERE path = ?", 
+		_, err = db.Exec("UPDATE media SET md5 = ?, size = ?, last_seen = ? WHERE path = ?",
 			newMd5, info.Size(), fmt.Sprintf("%d", time.Now().Unix()), path)
 	}
 	return newMd5, err
@@ -339,7 +367,9 @@ func ImportPicasaData(db *sql.DB, dir string, info *PicasaInfo) error {
 
 	// 1. Upsert Contacts
 	contactStmt, err := tx.Prepare("INSERT INTO picasa_contacts (id, name, email) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email")
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer contactStmt.Close()
 
 	for id, c := range info.Contacts {
@@ -351,11 +381,15 @@ func ImportPicasaData(db *sql.DB, dir string, info *PicasaInfo) error {
 	// 2. Process File Metadata
 	metaStmt, err := tx.Prepare(`INSERT INTO picasa_metadata (path, star, backuphash, filters, crop64) 
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET star=excluded.star, backuphash=excluded.backuphash, filters=excluded.filters, crop64=excluded.crop64`)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer metaStmt.Close()
 
 	faceStmt, err := tx.Prepare("INSERT INTO picasa_faces (path, rect64, contact_id) VALUES (?, ?, ?)")
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer faceStmt.Close()
 
 	for filename, meta := range info.FileMetadata {
@@ -366,7 +400,7 @@ func ImportPicasaData(db *sql.DB, dir string, info *PicasaInfo) error {
 		// Use Smart Resolver
 		winPath := filepath.Join(dir, filename)
 		fullPath := ResolvePicasaPathOptimized(pathMap, winPath)
-		
+
 		star := meta["star"] == "yes"
 		backuphash := meta["backuphash"]
 		filters := meta["filters"]
@@ -380,7 +414,7 @@ func ImportPicasaData(db *sql.DB, dir string, info *PicasaInfo) error {
 		if facesVal, ok := meta["faces"]; ok {
 			// Clear old faces for this path
 			tx.Exec("DELETE FROM picasa_faces WHERE path = ?", fullPath)
-			
+
 			// faces=rect64(rect1),contactid1;rect64(rect2),contactid2...
 			faceParts := strings.Split(facesVal, ";")
 			for _, fp := range faceParts {
@@ -404,17 +438,23 @@ func GetPicasaStats(db *sql.DB) (map[string]interface{}, error) {
 
 	var contactCount int
 	err := db.QueryRow("SELECT COUNT(*) FROM picasa_contacts").Scan(&contactCount)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	stats["contacts"] = contactCount
 
 	var faceCount int
 	err = db.QueryRow("SELECT COUNT(*) FROM picasa_faces").Scan(&faceCount)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	stats["faces"] = faceCount
 
 	var starredCount int
 	err = db.QueryRow("SELECT COUNT(*) FROM picasa_metadata WHERE star = 1").Scan(&starredCount)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	stats["starred"] = starredCount
 
 	var rawCount int
@@ -445,7 +485,9 @@ func GetPicasaStats(db *sql.DB) (map[string]interface{}, error) {
 
 func GetPicasaContacts(db *sql.DB) ([]PicasaContact, error) {
 	rows, err := db.Query("SELECT id, name, email FROM picasa_contacts ORDER BY name")
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 
 	var results []PicasaContact
@@ -468,7 +510,7 @@ func SyncPicasaToFile(db *sql.DB, path string, outputDir string, dryRun bool) (s
 	var star bool
 	var filters sql.NullString
 	db.QueryRow(`SELECT star, filters FROM picasa_metadata WHERE path = ?`, path).Scan(&star, &filters)
-	
+
 	// Fetch Advanced Metadata
 	var rawTags, rawCaption sql.NullString
 	db.QueryRow(`SELECT global_tags, picasa_caption FROM picasa_raw_metadata WHERE path = ?`, path).Scan(&rawTags, &rawCaption)
@@ -502,7 +544,7 @@ func SyncPicasaToFile(db *sql.DB, path string, outputDir string, dryRun bool) (s
 	// The most reliable way to create or update an XMP sidecar:
 	// Use -tagsfromfile @ to pull existing tags from the source file.
 	args := []string{"-P", "-tagsfromfile", "@"}
-	
+
 	if star {
 		args = append(args, "-Rating=5")
 	}
@@ -517,25 +559,28 @@ func SyncPicasaToFile(db *sql.DB, path string, outputDir string, dryRun bool) (s
 	}
 
 	for _, f := range faces {
-		// ... existing coordinate logic ...
 		rect := f.Rect64
-		if strings.HasPrefix(rect, "rect64(") {
+		if strings.HasPrefix(rect, "rect64(") && strings.HasSuffix(rect, ")") {
 			rect = rect[7 : len(rect)-1]
 		}
 		if len(rect) < 16 {
 			rect = strings.Repeat("0", 16-len(rect)) + rect
 		}
 
-		lHex, _ := hex.DecodeString(rect[0:4])
-		tHex, _ := hex.DecodeString(rect[4:8])
-		rHex, _ := hex.DecodeString(rect[8:12])
-		bHex, _ := hex.DecodeString(rect[12:16])
+		lHex, err1 := hex.DecodeString(rect[0:4])
+		tHex, err2 := hex.DecodeString(rect[4:8])
+		rHex, err3 := hex.DecodeString(rect[8:12])
+		bHex, err4 := hex.DecodeString(rect[12:16])
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil ||
+			len(lHex) < 2 || len(tHex) < 2 || len(rHex) < 2 || len(bHex) < 2 {
+			continue
+		}
 
 		left := float64(int(lHex[0])<<8|int(lHex[1])) / 65535.0
 		top := float64(int(tHex[0])<<8|int(tHex[1])) / 65535.0
 		right := float64(int(rHex[0])<<8|int(rHex[1])) / 65535.0
 		bottom := float64(int(bHex[0])<<8|int(bHex[1])) / 65535.0
-		
+
 		width := right - left
 		height := bottom - top
 		centerX := left + width/2.0
@@ -547,13 +592,15 @@ func SyncPicasaToFile(db *sql.DB, path string, outputDir string, dryRun bool) (s
 		// Use MWG Region tags
 		args = append(args, fmt.Sprintf("-XMP-mwg-rs:RegionName+=%s", f.Name))
 		args = append(args, "-XMP-mwg-rs:RegionType+=Face")
-		args = append(args, fmt.Sprintf("-XMP-mwg-rs:RegionArea+={X=%f,Y=%f,W=%f,H=%f,Unit=normalized}", 
+		args = append(args, fmt.Sprintf("-XMP-mwg-rs:RegionArea+={X=%f,Y=%f,W=%f,H=%f,Unit=normalized}",
 			centerX, centerY, width, height))
 	}
 
 	xmpPath := path + ".xmp"
 	if outputDir != "" {
-		if !dryRun { os.MkdirAll(outputDir, 0755) }
+		if !dryRun {
+			os.MkdirAll(outputDir, 0755)
+		}
 		destXmp := filepath.Join(outputDir, filepath.Base(path)+".xmp")
 		// If sidecar already exists in outputDir, we want to enrich it, not overwrite.
 		// However, for testing purposes, we create it from source tags.
@@ -569,7 +616,7 @@ func SyncPicasaToFile(db *sql.DB, path string, outputDir string, dryRun bool) (s
 			args = append(args, "-o", xmpPath)
 		}
 	}
-	
+
 	args = append(args, path)
 
 	fullCmd := "exiftool " + strings.Join(args, " ")
@@ -610,8 +657,12 @@ func SyncPicasaGeoToFile(db *sql.DB, path string, dryRun bool) (string, error) {
 		var fLat, fLong float64
 		lines := strings.Split(string(out), "\n")
 		for _, l := range lines {
-			if strings.HasPrefix(l, "GPSLatitude: ") { fmt.Sscanf(l, "GPSLatitude: %f", &fLat) }
-			if strings.HasPrefix(l, "GPSLongitude: ") { fmt.Sscanf(l, "GPSLongitude: %f", &fLong) }
+			if strings.HasPrefix(l, "GPSLatitude: ") {
+				fmt.Sscanf(l, "GPSLatitude: %f", &fLat)
+			}
+			if strings.HasPrefix(l, "GPSLongitude: ") {
+				fmt.Sscanf(l, "GPSLongitude: %f", &fLong)
+			}
 		}
 		if CompareGeo(lat, lon, fLat, fLong) {
 			return "Already in sync (within 1m threshold).", nil
@@ -638,9 +689,13 @@ func SyncPicasaGeoToFile(db *sql.DB, path string, dryRun bool) (string, error) {
 
 func GetMD5(path string) string {
 	f, err := os.Open(path)
-	if err != nil { return "" }
+	if err != nil {
+		return ""
+	}
 	defer f.Close()
 	h := md5.New()
-	if _, err := io.Copy(h, f); err != nil { return "" }
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }

@@ -1,11 +1,11 @@
 package media
 
 import (
-	"strings"
-	"unicode"
 	"golang.org/x/text/runes"
 	"golang.org/x/text/transform"
 	"golang.org/x/text/unicode/norm"
+	"strings"
+	"unicode"
 )
 
 func Normalize(s string) string {
