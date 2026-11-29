@@ -25,4 +25,4 @@ jobs:
         run: go test -v -race ./...
 
       - name: Build
-        run: go build -o media-db ./cmd/media-db
+        run: go build -o picasa2xmp ./cmd/picasa2xmp

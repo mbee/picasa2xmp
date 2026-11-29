@@ -1,4 +1,4 @@
-module personal-media-database
+module picasa2xmp
 
 go 1.25.0
 

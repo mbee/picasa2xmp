@@ -4,8 +4,8 @@ import (
 	"flag"
 	"log"
 	"path/filepath"
-	"personal-media-database/internal/database"
-	"personal-media-database/internal/media"
+	"picasa2xmp/internal/database"
+	"picasa2xmp/internal/media"
 )
 
 func main() {

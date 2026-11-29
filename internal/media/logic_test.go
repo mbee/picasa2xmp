@@ -3,7 +3,7 @@ package media
 import (
 	"os"
 	"path/filepath"
-	"personal-media-database/internal/database"
+	"picasa2xmp/internal/database"
 	"testing"
 )
 

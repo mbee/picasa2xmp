@@ -1,9 +1,9 @@
 .PHONY: build test vet fmt run scan search duplicates migrate clean
 
-BINARY_NAME=media-db
+BINARY_NAME=picasa2xmp
 
 build:
-	go build -o $(BINARY_NAME) ./cmd/media-db
+	go build -o $(BINARY_NAME) ./cmd/picasa2xmp
 
 test:
 	go test -v ./...
