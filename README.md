@@ -1,5 +1,6 @@
 # picasa2xmp
 
+[![CI](https://github.com/mbee/picasa2xmp/actions/workflows/ci.yml/badge.svg)](https://github.com/mbee/picasa2xmp/actions/workflows/ci.yml)
 [![Go Version](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -27,7 +28,7 @@ A Go CLI utility to migrate legacy **Google Picasa** photo metadata (stars, face
 ## Installation
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/mbee/picasa2xmp.git
 cd picasa2xmp
 make build
 ```
